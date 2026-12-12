@@ -128,7 +128,7 @@ in
       # for the sats to be given away. It holds while that wallet is
       # signet, where they cost nothing, and goes to 0 before it is
       # pointed at a wallet whose sats are worth something
-      STARTING_BALANCE_SATS = 300000;
+      STARTING_BALANCE_SATS = 3000;
     };
   };
 
