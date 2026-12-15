@@ -167,6 +167,98 @@ in
     enable = true;
   };
 
+  # op-energy#223 added an oe_no_query log_format to the account service's
+  # nginx commonHttpConfig, so that an account secret link -- which carries
+  # a permanent credential -- is not written to the access log. It has
+  # never reached nginx on this host.
+  #
+  # Three of the modules this host imports state commonHttpConfig. The
+  # account and blockspan services state it with lib.mkDefault; the old
+  # angular frontend states it outright, so the frontend's copy is the one
+  # the module system keeps and the other two are discarded. That copy
+  # predates #223 and has no oe_no_query, so nginx has been falling back to
+  # its built-in combined format, which records $request in full.
+  #
+  # appendHttpConfig is a separate option, which the nginx module emits
+  # inside the http block after the vhosts, so no commonHttpConfig
+  # definition can displace what is stated here, whichever module wins.
+  services.nginx.appendHttpConfig = ''
+    # a secret link carries a credential in its query string, and the
+    # format nginx logs by default records $request, which contains one.
+    # Both maps below drop everything from the first "?" onwards, which is
+    # categorical rather than a list of parameter names to keep up to date.
+    #
+    # $request_uri is mapped rather than $uri used directly: $uri is the
+    # rewritten path, so every deep link that falls through the frontend's
+    # try_files would otherwise be logged as /index.html and the access log
+    # would stop saying which page was asked for.
+    map $request_uri $logged_uri {
+            default        $request_uri;
+            "~^([^?]*)[?]" $1;
+    }
+
+    # the referer needs the same treatment as the request line. A secret
+    # link's own URL is what the browser sends as the referer of every
+    # request the page it opened goes on to make, and those are same-origin,
+    # which Referrer-Policy strict-origin-when-cross-origin sends in full
+    map $http_referer $logged_referer {
+            default        $http_referer;
+            "~^([^?]*)[?]" $1;
+    }
+
+    log_format oe_no_query '$remote_addr - $remote_user [$time_local] '
+                           '"$request_method $logged_uri $server_protocol" '
+                           '$status $body_bytes_sent '
+                           '"$logged_referer" "$http_user_agent"';
+    access_log /var/log/nginx/access.log oe_no_query;
+  '';
+
+  # the access log is not the only one that would carry a secret link.
+  # nginx writes the request line and the referer into the error log too,
+  # for a request that the api rate limit refuses and for one the account
+  # service was restarting through, which are the moments a tester retries
+  # a link. Its error log format is not configurable at any level, so the
+  # level is the only lever: crit drops those two.
+  #
+  # The cost is real and worth stating -- connect() failed, upstream timed
+  # out and the SSL handshake errors go with them, which are the fastest
+  # signal that a backend is down. A narrower fix is not available without
+  # losing the scrubbing as well.
+  services.nginx.logError = "stderr crit";
+
+  # #223's fix was merged and then shadowed for months without anybody
+  # noticing, which is the failure this guards against: it says nothing
+  # about which module provides the scrubbing, only that the config this
+  # host builds still has it
+  assertions = [
+    { assertion = lib.strings.hasInfix "oe_no_query"
+        ( config.services.nginx.commonHttpConfig
+        + config.services.nginx.appendHttpConfig
+        );
+      message = ''
+        nginx's http config no longer defines the oe_no_query log_format,
+        so this host would log an account secret link's query string. It is
+        a credential, and a permanent one. Restore the scrubbing in
+        services.nginx.appendHttpConfig here, or confirm the module that
+        now provides it states it where nothing can override it.
+      '';
+    }
+    # the assertion above reads the option, not the file nginx is given.
+    # The module builds the http block from appendHttpConfig only while
+    # both of these are empty, and silently builds a different one, without
+    # it, as soon as either is set
+    { assertion = config.services.nginx.httpConfig == ""
+               && config.services.nginx.config == "";
+      message = ''
+        services.nginx.httpConfig or services.nginx.config is set. The
+        nginx module emits services.nginx.appendHttpConfig only while both
+        are empty, so the account secret link scrubbing stated in host.nix
+        would not be in the generated config at all. Move the scrubbing
+        into whichever of the two now builds the http block.
+      '';
+    }
+  ];
+
   services.bitcoind = {
     signet = {
       enable = true;
