@@ -207,6 +207,7 @@ in
       op-energy-mvp = lib.recursiveUpdate
         {
           serverName = "op.energy";
+          default = true;
           forceSSL = true;
           useACMEHost = "op.energy";
           http2 = false; # waiting for the upstream version update

@@ -55,6 +55,17 @@ let
   telegramBotName = privateSetting "TELEGRAM_BOT_NAME";
 
   local_settings = import ./local_settings.nix env;
+
+  vhostRawConfig =
+    let
+      vhosts = lib.attrValues config.services.nginx.virtualHosts;
+    in lib.concatStringsSep "\n"
+       ( map (vhost: vhost.extraConfig) vhosts
+       ++ lib.concatMap
+            (vhost: map (location: location.extraConfig)
+                        (lib.attrValues vhost.locations))
+            vhosts
+       );
 in
 {
   imports = [
@@ -166,6 +177,60 @@ in
   services.op-energy-frontend = {
     enable = true;
   };
+
+  services.nginx.appendHttpConfig = ''
+    map $request_uri $oe_host_logged_uri {
+            default        $request_uri;
+            "~^([^?]*)[?]" $1;
+    }
+
+    map $http_referer $oe_host_logged_referer {
+            default        $http_referer;
+            "~^([^?]*)[?]" $1;
+    }
+
+    log_format oe_host_no_query '$remote_addr - $remote_user [$time_local] '
+                           '"$request_method $oe_host_logged_uri $server_protocol" '
+                           '$status $body_bytes_sent '
+                           '"$oe_host_logged_referer" "$http_user_agent"';
+    access_log /var/log/nginx/access.log oe_host_no_query;
+  '';
+
+  services.nginx.logError = "stderr crit";
+
+  assertions = [
+    { assertion = lib.strings.hasInfix "log_format oe_host_no_query"
+                    config.services.nginx.appendHttpConfig;
+      message = ''
+        host.nix no longer defines the oe_host_no_query log_format, so this
+        host would log an account secret link -- a permanent credential.
+      '';
+    }
+    { assertion = !(lib.strings.hasInfix "log_format"
+                      config.services.nginx.commonHttpConfig)
+               && !(lib.strings.hasInfix "access_log"
+                      config.services.nginx.commonHttpConfig);
+      message = ''
+        commonHttpConfig now carries a log_format or an access_log, so
+        op-energy#223's block is reaching the http block and the shared
+        block arrives twice. Delete #223's block from the account module.
+      '';
+    }
+    { assertion = !(lib.strings.hasInfix "access_log" vhostRawConfig);
+      message = ''
+        a vhost or location writes its own access_log, which replaces the
+        scrubbed one for that vhost with nothing to say so.
+      '';
+    }
+    { assertion = config.services.nginx.httpConfig == ""
+               && config.services.nginx.config == "";
+      message = ''
+        services.nginx.httpConfig or .config is set. The module emits
+        appendHttpConfig only while both are empty, so the scrubbing would
+        not be in the generated config at all.
+      '';
+    }
+  ];
 
   services.bitcoind = {
     signet = {
