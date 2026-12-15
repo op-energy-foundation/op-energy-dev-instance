@@ -162,9 +162,134 @@ in
     enable = true;
   };
 
-  # enable op-energy-frontend service
+  # The old Angular frontend is served on a vhost whose serverName is
+  # "op-energy", a name no DNS resolves, so the bundle it builds on every
+  # rebuild is unreachable: it is no longer built.
+  #
+  # Its module also held the only definition of nginx's shared http config
+  # that was not lib.mkDefault, which is why that copy is the one nginx uses
+  # today. The account and blockspan modules each carry a mkDefault copy, and
+  # with this one gone those two would be merged rather than one winning,
+  # giving duplicate limit_req_zone directives that nginx refuses to start on.
+  # This instance therefore states that config outright, below, where it takes
+  # precedence over both. The text is the account service's copy, which is the
+  # complete one: it alone carries the access_log format that keeps an account
+  # secret link's query string out of the log.
   services.op-energy-frontend = {
+    enable = false;
+  };
+
+  services.nginx = {
     enable = true;
+    appendConfig = ''
+      worker_processes auto;
+      worker_rlimit_nofile 100000;
+    '';
+    eventsConfig = ''
+      worker_connections 9000;
+      multi_accept on;
+    '';
+    serverTokens = false;
+    clientMaxBodySize = "10m";
+    commonHttpConfig = ''
+      sendfile on;
+      tcp_nopush on;
+      tcp_nodelay on;
+
+      server_name_in_redirect off;
+
+      # reset timed out connections freeing ram
+      reset_timedout_connection on;
+      # maximum time between packets the client can pause when sending nginx any data
+      client_body_timeout 10s;
+      # maximum time the client has to send the entire header to nginx
+      client_header_timeout 10s;
+      # timeout which a single keep-alive client connection will stay open
+      keepalive_timeout 69s;
+      # maximum time between packets nginx is allowed to pause when sending the client data
+      send_timeout 69s;
+
+      # number of requests per connection, does not affect SPDY
+      keepalive_requests 1337;
+
+      # enable gzip compression
+      gzip on;
+      gzip_vary on;
+      gzip_comp_level 6;
+      gzip_min_length 1000;
+      gzip_proxied expired no-cache no-store private auth;
+      # text/html is always compressed by gzip module
+      gzip_types application/javascript application/json application/ld+json application/manifest+json application/x-font-ttf application/x-web-app-manifest+json application/xhtml+xml application/xml font/opentype image/bmp image/svg+xml image/x-icon text/cache-manifest text/css text/plain text/vcard;
+
+      # proxy cache
+      proxy_cache off;
+      proxy_cache_path /var/cache/nginx keys_zone=cache:20m levels=1:2 inactive=600s max_size=500m;
+
+      # exempt localhost from rate limit
+      geo $limited_ip {
+              default         1;
+              127.0.0.1       0;
+      }
+      map $limited_ip $limited_ip_key {
+              1 $binary_remote_addr;
+              0 \'\';
+      }
+
+      # rate limit requests
+      limit_req_zone $limited_ip_key zone=api:5m rate=200r/m;
+      limit_req_status 429;
+
+      # rate limit connections
+      limit_conn_zone $limited_ip_key zone=websocket:10m;
+      limit_conn_status 429;
+
+      # a secret link carries an account's permanent credential in its
+      # query string, and the combined format nginx logs by default
+      # records $request, which contains one. $uri is the path alone, so a
+      # credential, which arrives in a query, is never written down.
+      # Declared at the http level because log_format may not appear
+      # inside a server block, and applied here so that no vhost built
+      # from this config can log one by omission
+      # the referer needs the same treatment as the request line. A
+      # secret link's own URL is what the browser sends as the referer of
+      # every request the page it opened goes on to make, and those are
+      # same-origin: Referrer-Policy strict-origin-when-cross-origin
+      # sends the full URL for a same-origin request, query and all. The
+      # requests for the page's own bundle are made by the parser before
+      # any script has run, so stripping the parameter from the address
+      # bar does not come soon enough to stop it. Everything from the
+      # first "?" onwards is dropped, which is categorical rather than a
+      # list of parameter names to keep up to date
+      map $http_referer $logged_referer {
+              default        $http_referer;
+              "~^([^?]*)[?]" $1;
+      }
+
+      log_format oe_no_query '$remote_addr - $remote_user [$time_local] '
+                             '"$request_method $uri $server_protocol" '
+                             '$status $body_bytes_sent '
+                             '"$logged_referer" "$http_user_agent"';
+      access_log /var/log/nginx/access.log oe_no_query;
+
+      map $http_accept_language $header_lang {
+              default en-US;
+              ~*^en-US en-US;
+              ~*^en en-US;
+      }
+
+      map $cookie_lang $lang {
+              default $header_lang;
+              ~*^en-US en-US;
+              ~*^en en-US;
+      }
+
+      # catch-all so that a request to localhost:80 is not answered by
+      # whichever vhost happens to be declared first. Carried over from the
+      # frontend module's copy, which is the only one that had it
+      server {
+              listen 127.0.0.1:80;
+      }
+    '';
   };
 
   services.bitcoind = {
