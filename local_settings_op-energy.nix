@@ -207,17 +207,6 @@ in
       op-energy-mvp = lib.recursiveUpdate
         {
           serverName = "op.energy";
-          # bitcoin.op.energy is the other name on this host's certificate,
-          # and no vhost claims it, so it reaches whichever nginx treats as
-          # the default server. That was the op-energy vhost, by sorting
-          # first rather than by anybody choosing it, which is how the old
-          # angular frontend came to be what bitcoin.op.energy serves.
-          #
-          # Naming the default here says which vhost answers for a name no
-          # other one claims -- bitcoin.op.energy, and a request by bare
-          # address -- and makes it the MVP. It also leaves the op-energy
-          # vhost with no name that reaches it, which is what has to be
-          # true before the angular frontend can stop being built
           default = true;
           forceSSL = true;
           useACMEHost = "op.energy";
