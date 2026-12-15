@@ -56,10 +56,12 @@ let
 
   local_settings = import ./local_settings.nix env;
 
-  # every piece of raw nginx this host's vhosts inject. The options above
-  # say nothing about these, so an access_log or an error_log written into
-  # one would silently take precedence over what is stated here, for that
-  # vhost alone, and the assertions below are what notice
+  # the raw nginx this host's vhosts and their locations inject, which is
+  # where an access_log would silently take precedence over the scrubbed
+  # one, for that vhost alone. It is not every way raw nginx enters the
+  # config -- appendConfig, streamConfig and a whole server block written
+  # into commonHttpConfig are all outside it -- only the way a vhost can
+  # take itself out of the scrubbing without anything saying so
   vhostRawConfig =
     let
       vhosts = lib.attrValues config.services.nginx.virtualHosts;
@@ -232,13 +234,24 @@ in
   # nginx writes the request line and the referer into the error log too,
   # for a request that the api rate limit refuses and for one the account
   # service was restarting through, which are the moments a tester retries
-  # a link. Its error log format is not configurable at any level, so the
-  # level is the only lever: crit drops those two.
+  # a link. Its error log format is fixed at every level, so there is
+  # nothing to scrub there and the level is the only lever.
   #
-  # The cost is real and worth stating -- connect() failed, upstream timed
-  # out and the SSL handshake errors go with them, which are the fastest
-  # signal that a backend is down. A narrower fix is not available without
-  # losing the scrubbing as well.
+  # This is a reduction and not a scrub. crit drops those two, and a few
+  # messages nginx still writes at crit carry a request line with them --
+  # a full disk reported by pwrite(), a failed writev(), some open()
+  # failures. What is left after that is bounded by how long the journal
+  # keeps it, which this host does not set and this commit does not
+  # change: SystemMaxUse, at a tenth of the filesystem, is all that bounds
+  # it today.
+  #
+  # The cost is real -- connect() failed, upstream timed out, the SSL
+  # handshake errors and nginx's own start and reload lines go with them,
+  # and those are the fastest signal that a backend is down. error_log is
+  # valid in server and location context, so a narrower version of this
+  # does exist: leave the level alone here and set crit on the locations
+  # that can carry a secret link. It costs more lines and leaves the
+  # judgement in more places, which is the trade, not impossibility.
   services.nginx.logError = "stderr crit";
 
   # #223's fix was merged and then shadowed for months without anybody
@@ -277,16 +290,18 @@ in
       '';
     }
     # a vhost states its own access_log and that vhost stops using the
-    # format above, for itself alone, with everything else still correct.
-    # error_log likewise overrides the level set below
-    { assertion = !(lib.strings.hasInfix "access_log" vhostRawConfig)
-               && !(lib.strings.hasInfix "error_log" vhostRawConfig);
+    # format above, for itself alone, with everything else still correct
+    { assertion = !(lib.strings.hasInfix "access_log" vhostRawConfig);
       message = ''
-        a vhost or a location writes its own access_log or error_log. An
-        access_log there replaces the scrubbed one for that vhost, and an
-        error_log there replaces the level set in host.nix, either of which
-        would put an account secret link back into a log. Route it through
-        the oe_host_no_query format, or state why it is safe.
+        a vhost or a location writes its own access_log. It replaces the
+        scrubbed one for that vhost, with everything else still correct and
+        nothing to say so, and an account secret link goes back into a log.
+        Route it through the oe_host_no_query format, or drop it.
+
+        Note that error_log is deliberately not checked here: setting it on
+        the locations that can carry a secret link, rather than host-wide,
+        is the narrower version of what logError does above, and this
+        assertion must not be what forbids it.
       '';
     }
     # the module builds the http block from appendHttpConfig only while
