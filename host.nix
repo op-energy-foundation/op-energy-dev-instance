@@ -55,6 +55,21 @@ let
   telegramBotName = privateSetting "TELEGRAM_BOT_NAME";
 
   local_settings = import ./local_settings.nix env;
+
+  # every piece of raw nginx this host's vhosts inject. The options above
+  # say nothing about these, so an access_log or an error_log written into
+  # one would silently take precedence over what is stated here, for that
+  # vhost alone, and the assertions below are what notice
+  vhostRawConfig =
+    let
+      vhosts = lib.attrValues config.services.nginx.virtualHosts;
+    in lib.concatStringsSep "\n"
+       ( map (vhost: vhost.extraConfig) vhosts
+       ++ lib.concatMap
+            (vhost: map (location: location.extraConfig)
+                        (lib.attrValues vhost.locations))
+            vhosts
+       );
 in
 {
   imports = [
@@ -192,7 +207,7 @@ in
     # rewritten path, so every deep link that falls through the frontend's
     # try_files would otherwise be logged as /index.html and the access log
     # would stop saying which page was asked for.
-    map $request_uri $logged_uri {
+    map $request_uri $oe_host_logged_uri {
             default        $request_uri;
             "~^([^?]*)[?]" $1;
     }
@@ -201,16 +216,16 @@ in
     # link's own URL is what the browser sends as the referer of every
     # request the page it opened goes on to make, and those are same-origin,
     # which Referrer-Policy strict-origin-when-cross-origin sends in full
-    map $http_referer $logged_referer {
+    map $http_referer $oe_host_logged_referer {
             default        $http_referer;
             "~^([^?]*)[?]" $1;
     }
 
-    log_format oe_no_query '$remote_addr - $remote_user [$time_local] '
-                           '"$request_method $logged_uri $server_protocol" '
+    log_format oe_host_no_query '$remote_addr - $remote_user [$time_local] '
+                           '"$request_method $oe_host_logged_uri $server_protocol" '
                            '$status $body_bytes_sent '
-                           '"$logged_referer" "$http_user_agent"';
-    access_log /var/log/nginx/access.log oe_no_query;
+                           '"$oe_host_logged_referer" "$http_user_agent"';
+    access_log /var/log/nginx/access.log oe_host_no_query;
   '';
 
   # the access log is not the only one that would carry a secret link.
@@ -227,24 +242,54 @@ in
   services.nginx.logError = "stderr crit";
 
   # #223's fix was merged and then shadowed for months without anybody
-  # noticing, which is the failure this guards against: it says nothing
-  # about which module provides the scrubbing, only that the config this
-  # host builds still has it
+  # noticing. These are what would have caught that, and what catches the
+  # ways this statement of it could be undone in turn
   assertions = [
-    { assertion = lib.strings.hasInfix "oe_no_query"
-        ( config.services.nginx.commonHttpConfig
-        + config.services.nginx.appendHttpConfig
-        );
+    { assertion = lib.strings.hasInfix "log_format oe_host_no_query"
+                    config.services.nginx.appendHttpConfig;
       message = ''
-        nginx's http config no longer defines the oe_no_query log_format,
-        so this host would log an account secret link's query string. It is
-        a credential, and a permanent one. Restore the scrubbing in
-        services.nginx.appendHttpConfig here, or confirm the module that
-        now provides it states it where nothing can override it.
+        services.nginx.appendHttpConfig no longer defines the
+        oe_host_no_query log_format, so this host would log an account
+        secret link's query string. It is a credential, and a permanent
+        one. Restore the scrubbing in host.nix.
       '';
     }
-    # the assertion above reads the option, not the file nginx is given.
-    # The module builds the http block from appendHttpConfig only while
+    # op-energy#223 states its own log_format, its own map and its own
+    # access_log inside the account service's commonHttpConfig. Only the
+    # angular frontend's commonHttpConfig, which overrides it, keeps that
+    # out of the http block today. Let both in and nginx is given two
+    # log_formats, two maps and two access_logs, refuses the config, and
+    # every site on this host goes down with it -- so the build stops here
+    # instead, whether the frontend was dropped, switched to mkDefault, or
+    # the account module's copy was changed
+    { assertion = !(lib.strings.hasInfix "log_format"
+                      config.services.nginx.commonHttpConfig)
+               && !(lib.strings.hasInfix "access_log"
+                      config.services.nginx.commonHttpConfig);
+      message = ''
+        services.nginx.commonHttpConfig now carries a log_format or an
+        access_log of its own, alongside the scrubbing stated in host.nix.
+        nginx refuses a duplicate log_format name and a duplicate access
+        log path, so it would not start. This is op-energy#223's block
+        reaching the http block: either delete it there, now that this host
+        states the scrubbing itself, or delete host.nix's copy and let
+        #223's apply.
+      '';
+    }
+    # a vhost states its own access_log and that vhost stops using the
+    # format above, for itself alone, with everything else still correct.
+    # error_log likewise overrides the level set below
+    { assertion = !(lib.strings.hasInfix "access_log" vhostRawConfig)
+               && !(lib.strings.hasInfix "error_log" vhostRawConfig);
+      message = ''
+        a vhost or a location writes its own access_log or error_log. An
+        access_log there replaces the scrubbed one for that vhost, and an
+        error_log there replaces the level set in host.nix, either of which
+        would put an account secret link back into a log. Route it through
+        the oe_host_no_query format, or state why it is safe.
+      '';
+    }
+    # the module builds the http block from appendHttpConfig only while
     # both of these are empty, and silently builds a different one, without
     # it, as soon as either is set
     { assertion = config.services.nginx.httpConfig == ""
