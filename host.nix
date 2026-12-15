@@ -267,14 +267,19 @@ in
         one. Restore the scrubbing in host.nix.
       '';
     }
-    # op-energy#223 states its own log_format, its own map and its own
-    # access_log inside the account service's commonHttpConfig. Only the
-    # angular frontend's commonHttpConfig, which overrides it, keeps that
-    # out of the http block today. Let both in and nginx is given two
-    # log_formats, two maps and two access_logs, refuses the config, and
-    # every site on this host goes down with it -- so the build stops here
-    # instead, whether the frontend was dropped, switched to mkDefault, or
-    # the account module's copy was changed
+    # the angular frontend's commonHttpConfig is the only one stated
+    # outright; the account's and the blockspan's are both lib.mkDefault,
+    # so today the frontend's wins alone. Drop that module and the other
+    # two are left at equal priority, where a lines option concatenates
+    # them rather than picking one, and nginx is handed the whole shared
+    # block twice.
+    #
+    # Checked with nginx -t rather than assumed: that config is refused at
+    # "sendfile directive is duplicate", and every site on this host goes
+    # down with it. The duplicated log_format and access_log are not what
+    # breaks it -- the names here are host-local and nginx accepts two
+    # access_logs on one path, writing both -- but they are the part of
+    # that block this file can see, so they are what it watches for
     { assertion = !(lib.strings.hasInfix "log_format"
                       config.services.nginx.commonHttpConfig)
                && !(lib.strings.hasInfix "access_log"
@@ -282,11 +287,15 @@ in
       message = ''
         services.nginx.commonHttpConfig now carries a log_format or an
         access_log of its own, alongside the scrubbing stated in host.nix.
-        nginx refuses a duplicate log_format name and a duplicate access
-        log path, so it would not start. This is op-energy#223's block
-        reaching the http block: either delete it there, now that this host
-        states the scrubbing itself, or delete host.nix's copy and let
-        #223's apply.
+        That is op-energy#223's block reaching the http block, which only
+        happens when the angular frontend's commonHttpConfig stops
+        outranking the account's and the blockspan's -- and then the whole
+        shared block arrives twice, which nginx refuses at "sendfile
+        directive is duplicate".
+
+        Delete #223's block from the account module, now that this host
+        states the scrubbing itself, and make one module the only one
+        stating commonHttpConfig.
       '';
     }
     # a vhost states its own access_log and that vhost stops using the
