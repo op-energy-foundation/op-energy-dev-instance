@@ -80,6 +80,18 @@ in
 {
   imports = [
     local_settings_production # this node is production
+    (import ./local_settings_wireguard_server.nix (env  // {
+        wireguard_server_ip = "10.254.254.254";
+        wireguard_clients = {
+          client0 = {
+            client_ip = "10.254.254.1";
+            preshared_key_file = "/etc/nixos/private/WIREGUARD_CLIENT0_PSK";
+            client_public_key = lib.strings.removeSuffix "\n"
+              (builtins.readFile "/etc/nixos/private/WIREGUARD_CLIENT0_PUBLIC_KEY");
+          };
+        };
+      })
+    )
   ];
 
   system.stateVersion = "22.05";
@@ -190,12 +202,22 @@ in
   };
   nixpkgs.config.allowUnfree = true; # for zerotier
   networking.firewall.extraCommands = ''
+    iptables -L nixos-fw || {
+      iptables -N nixos-fw
+    }
+    iptables -C nixos-fw -i wg0 -d 127.0.0.1 -p tcp --dport 8332 -j ACCEPT || {
+      iptables -I nixos-fw 3 -i wg0 -d 127.0.0.1 -p tcp --dport 8332 -j ACCEPT
+    }
     iptables -t filter -A nixos-fw -m conntrack --ctstate NEW -i ztw4ln5wtq -p tcp --dport 8332 -j ACCEPT # allow btc node through zerotier
   '';
   networking.nat.enable = true;
   networking.nat.extraCommands = ''
     iptables -t nat -A nixos-nat-pre -i ztw4ln5wtq -d 10.243.0.1 -p tcp --dport 8332 -j DNAT --to-destination 127.0.0.1:8332 # from zerotier to node
+    iptables -t nat -C nixos-nat-pre -i wg0 -d 10.254.254.254 -p tcp --dport 8332 -j DNAT --to-destination 127.0.0.1:8332 || {
+      iptables -t nat -A nixos-nat-pre -i wg0 -d 10.254.254.254 -p tcp --dport 8332 -j DNAT --to-destination 127.0.0.1:8332 # from dev instance
+    }
   '';
+  boot.kernel.sysctl = { "net.ipv4.conf.all.route_localnet" = 1; };
   services.nginx = {
     virtualHosts = {
       op-energy = {
