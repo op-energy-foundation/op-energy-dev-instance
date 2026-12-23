@@ -50,7 +50,28 @@ in
 {
   imports = [
     local_settings_development # this instance is development
+    # dev-instance is currently a client of the tunnel
+    (import ./local_settings_wireguard_client.nix (env // {
+        wireguard_serverTunnelAddress = "10.254.254.254";
+        wireguard_clientTunnelAddress = "10.254.254.1";
+      })
+    )
   ];
+  networking.firewall.extraCommands = ''
+    iptables -L nixos-fw || {
+      iptables -N nixos-fw
+    }
+    iptables -C nixos-fw -i wg0 -d 127.0.0.1 -p tcp --dport 8231 -j ACCEPT || {
+      iptables -I nixos-fw 3 -i wg0 -d 127.0.0.1 -p tcp --dport 8231 -j ACCEPT
+    }
+    '';
+  networking.nat.enable = true;
+  networking.nat.extraCommands = ''
+    iptables -t nat -C nixos-nat-pre -i wg0 -d 10.254.254.1 -p tcp --dport 8231 -j DNAT --to-destination 127.0.0.1:8231 || {
+      iptables -t nat -A nixos-nat-pre -i wg0 -d 10.254.254.1 -p tcp --dport 8231 -j DNAT --to-destination 127.0.0.1:8231 # from prod instance
+    }
+  '';
+  boot.kernel.sysctl = { "net.ipv4.conf.all.route_localnet" = 1; };
 
   security.acme = {
     acceptTerms = true;
