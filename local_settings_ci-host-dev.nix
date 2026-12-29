@@ -5,10 +5,12 @@ env@{
 args@{ pkgs, lib, ...}:
 
 let
-  env1 = lib.recursiveUpdate env
-    { wireguard_serverTunnelAddress = "10.77.0.1";
-      wireguard_clientTunnelAddress = "10.77.0.2";
-    };
+  # defaults for CI, caller-provided values win (client nodes pass their
+  # own 10.77.0.N tunnel addresses through this file unchanged)
+  env1 = env // {
+    wireguard_serverTunnelAddress = env.wireguard_serverTunnelAddress or "10.77.0.1";
+    wireguard_clientTunnelAddress = env.wireguard_clientTunnelAddress or "10.77.0.2";
+  };
   local_settings_development = import ./local_settings_development.nix env1;
 in
 {

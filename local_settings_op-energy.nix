@@ -2,6 +2,7 @@ env@
 { tg-alerts-chat-id ? builtins.readFile ("/etc/nixos/private/op-energy-tg-alerts-chat-id")
 , tg-alerts-bot-token ? builtins.readFile ("/etc/nixos/private/op-energy-tg-alerts-bot-token")
 , mainnet_volume ? builtins.readFile ("/etc/nixos/private/mainnet-volume")
+, bitcoind-mainnet-rpc-pskhmac ? builtins.readFile ( "/etc/nixos/private/bitcoind-mainnet-rpc-pskhmac.txt")
 , ...
 }:
 args@{ pkgs, lib, config, ...}:
@@ -93,6 +94,19 @@ in
       })
     )
   ];
+  services.lnbits_instance = {
+    enable = true;
+    host = "10.254.254.1";
+  };
+  services.bitcoind_mainnet = {
+    enable = true;
+    btc_user_name = "op-energy";
+    btc_rpc_pskhmac = bitcoind-mainnet-rpc-pskhmac;
+    rpcallowip = [ "10.254.254.1/32" ];
+  };
+  services.bitcoind.mainnet = {
+    dataDir = "/mnt/bitcoind-mainnet"; # specific layout of the host
+  };
 
   system.stateVersion = "22.05";
 
@@ -193,31 +207,6 @@ in
     };
   };
 
-  # use zero tier instead of ssh vpn, which is slow
-  services.zerotierone = {
-    enable = true;
-    joinNetworks = [
-      "41d49af6c2442cb2" # administrated by dambaev
-    ];
-  };
-  nixpkgs.config.allowUnfree = true; # for zerotier
-  networking.firewall.extraCommands = ''
-    iptables -L nixos-fw || {
-      iptables -N nixos-fw
-    }
-    iptables -C nixos-fw -i wg0 -d 127.0.0.1 -p tcp --dport 8332 -j ACCEPT || {
-      iptables -I nixos-fw 3 -i wg0 -d 127.0.0.1 -p tcp --dport 8332 -j ACCEPT
-    }
-    iptables -t filter -A nixos-fw -m conntrack --ctstate NEW -i ztw4ln5wtq -p tcp --dport 8332 -j ACCEPT # allow btc node through zerotier
-  '';
-  networking.nat.enable = true;
-  networking.nat.extraCommands = ''
-    iptables -t nat -A nixos-nat-pre -i ztw4ln5wtq -d 10.243.0.1 -p tcp --dport 8332 -j DNAT --to-destination 127.0.0.1:8332 # from zerotier to node
-    iptables -t nat -C nixos-nat-pre -i wg0 -d 10.254.254.254 -p tcp --dport 8332 -j DNAT --to-destination 127.0.0.1:8332 || {
-      iptables -t nat -A nixos-nat-pre -i wg0 -d 10.254.254.254 -p tcp --dport 8332 -j DNAT --to-destination 127.0.0.1:8332 # from dev instance
-    }
-  '';
-  boot.kernel.sysctl = { "net.ipv4.conf.all.route_localnet" = 1; };
   services.nginx = {
     virtualHosts = {
       op-energy = {
