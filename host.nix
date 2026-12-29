@@ -7,8 +7,6 @@ env@{
 , OP_ENERGY_ACCOUNT_REPO_LOCATION ? /etc/nixos/.git/modules/overlays/op-energy
 , OP_ENERGY_API_SWAGGER_UI_REPO_LOCATION ? /etc/nixos/.git/modules/overlays/op-energy-api-swagger-ui
 , OP_ENERGY_LN_REPO_LOCATION ? /etc/nixos/.git/modules/overlays/op-energy-ln
-  # import psk from out-of-git file
-, bitcoind-signet-rpc-pskhmac ? builtins.readFile ( "/etc/nixos/private/bitcoind-signet-rpc-pskhmac.txt")
 , ...
 }:
 args@{ pkgs, lib, config, ...}:
@@ -95,7 +93,7 @@ in
         DB_PORT = 5432;
         DB_HOST = "127.0.0.1";
         API_HTTP_PORT = 8999;
-        BTC_URL = "http://127.0.0.1:8332";
+        BTC_URL = "http://${config.services.bitcoind_mainnet.host}:8332";
         BTC_USER = "op-energy";
         BTC_POLL_RATE_SECS = 10;
         PROMETHEUS_PORT = 7999;
@@ -124,9 +122,16 @@ in
       LOG_LEVEL_MIN = "Debug";
       SCHEDULER_POLL_RATE_SECS = 10;
       WALLET_BACKEND = "lnbits";
-      # this host's own LNbits (services.lnbits below): the account service
-      # reaches it over loopback, so the API keys never leave the machine
-      LNBITS_API_URL = "http://127.0.0.1:8231";
+      LNBITS_API_URL = "http://${config.services.lnbits_instance.host}:8231";
+      # every account is credited this at registration, out of the wallet
+      # named above like any other balance, and an account is free to
+      # create. The service no longer refuses the two together -- the
+      # check, which did, was dropped so a tester can trade without being
+      # paid in first -- so this is the deployment saying it is content
+      # for the sats to be given away. It holds while that wallet is
+      # signet, where they cost nothing, and goes to 0 before it is
+      # pointed at a wallet whose sats are worth something
+      STARTING_BALANCE_SATS = 300000;
     };
   };
 
@@ -292,46 +297,6 @@ in
     '';
   };
 
-  services.bitcoind = {
-    signet = {
-      enable = true;
-      extraCmdlineOptions = [ "-signet" ];
-      extraConfig = ''
-        [signet]
-        txindex = 1
-        server=1
-        listen=1
-        discover=1
-        rpcallowip=127.0.0.1/32
-        rpcbind=127.0.0.1
-        zmqpubrawblock=tcp://127.0.0.1:28332
-        zmqpubrawtx=tcp://127.0.0.1:28333
-      '';
-      rpc.users = {
-        op-energy = {
-          name = "sop-energy";
-          passwordHMAC = "${bitcoind-signet-rpc-pskhmac}";
-        };
-      };
-    };
-  };
-  services.litd = {
-    enable = true;
-    network = "signet";
-    uiPasswordFile = "/etc/nixos/private/LITD_UI_PASSWORD_SECRET";
-    walletUnlockPasswordFile = "/etc/nixos/private/LITD_WALLET_UNLOCK_PASSWORD";
-    walletUnlockAllowCreate = true;
-    groupReadableCredentials = true;
-    requires = [ "bitcoind-signet.service" ];
-    bitcoind.rpcUser = "sop-energy";
-    bitcoind.rpcPasswordFile = "/etc/nixos/private/OP_ENERGY_BLOCKSPANS_SIGNET_BTC_PASSWORD_SECRET";
-  };
-
-  services.lnbits = {
-    enable = true;
-    firstInstallTokenFile = "/etc/nixos/private/LNBITS_FIRST_INSTALL_TOKEN";
-  };
-
 
   # List packages installed in system profile. To search, run:
   # $ nix search wget
@@ -341,8 +306,6 @@ in
     tcpdump # traffic sniffer
     iftop # network usage monitor
     git
-    config.services.litd.package
-    lnd
   ];
 
   # Enable the OpenSSH daemon.
