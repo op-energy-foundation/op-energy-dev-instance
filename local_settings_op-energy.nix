@@ -238,11 +238,5 @@ in
     erik = {
       extraGroups = [ "wheel" ];
     };
-    proxy = {
-      isNormalUser = true;
-      openssh.authorizedKeys.keys = [
-        "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDFsWtJfIRIeSTZBlALW13bGt6wHX1pQtqXuzImHyOZkyPxL/kWaSQW+KGpzeWpwh3qq6LFbEvOOEoSYU38s7pJvuxcB36Q1DDGbMSM2RHJmwsMtzcSDG76eXKuMaRuM6ELtZELryLnsWcQdqkE/ZH3cMrCrFOT59vcVcOaTjxDRaPh4xrzfz2wJle86rmNhG1mY8J0qgCpa4ckBvgOLTSqgP5wi5BBNBDw7FqZe6lz9UhfwPr+tYap1eX0iCDxyl3h+rVd0emErLghBoHFi6riSslIq0dW2W/399j+dNEUD9ok+pmNPDjfw6wQeLzJ3XO0GKhA4c6Lg5PJQExeHVs3tudx9GpB1iYCxeCvqoRameDDIOkF8JfWjRiCy4i4D6kFp+e3bfkKTC9/u8OOKdVKSCi128TsKx0QpOXJ5fisu17JmsFpJh6mF/8k8HkdaEOMPmy3DxRnkKNJpOeib6WHjPpfR7sL5Ahb5xiz/qFUlTTGhaAKqFqziZdY+mMDdSJpqT5AwqMriu3RsJALBHa9r8/EnmkEjiTnAFP6drSaCYr25OWf9EjBrMBlXYpYd0A8vqGxPVxKNoEEuKlZZcaRetAxi13GZnTssPSpraVqZa7FvG+9r2WNYemfnIAuBnGSn9QENPKS4jv68u/3St/olOLtFJubmXX06tfWfn1rSQ== root@op-energy-dev" # dev instance
-      ];
-    };
   };
 }
