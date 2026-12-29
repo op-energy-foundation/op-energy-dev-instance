@@ -18,6 +18,7 @@ let
     GIT_COMMIT_HASH              = GIT_COMMIT_HASH;
     hostname = "ci-host";
   };
+  wireguard_server_publicKey = "U6Kb3iqes0Ub8K7HnjWDsLAlbMX5sTfkKPv68kLlHi4=";
 
 in pkgs.testers.nixosTest ({
   name = "ci-test";
@@ -32,6 +33,14 @@ in pkgs.testers.nixosTest ({
       ];
       networking.firewall.allowedTCPPorts = [ 8999 ];
       networking.nameservers = [ "8.8.8.8" "8.8.4.4" ];
+      services.lnbits_instance = {
+        enable = true;
+        host = "10.77.0.2";
+      };
+      services.bitcoind_mainnet = {
+        rpcallowip = [ "10.77.0.2/32" ];
+        btc_rpc_pskhmac = "c108b2927d0be154e82f345b6fb66eff$91f2d3dd41a746111e027fa2c56b256bb65765f98ac53c25c83d4d10403022fb";
+      };
 
       users = {
         mutableUsers = false;
@@ -46,7 +55,7 @@ in pkgs.testers.nixosTest ({
       # those values are only for CI environment and are not used anywhere else
       environment.etc."nixos/private/OP_ENERGY_BLOCKSPANS_MAINNET_BTC_PASSWORD_SECRET" = {
         mode = "0400";
-        text = "53d1321353b90780d1ba737730fb840588239a4abb7ad83c972770c3d2665f13";
+        text = "2150bb965ac3c23e25cbba45d9419b14ca40e3d7e538b4e0855612095ce00dab";
       };
       environment.etc."nixos/private/OP_ENERGY_BLOCKSPANS_MAINNET_DB_PASSWORD_SECRET" = {
         mode = "0400";
@@ -92,12 +101,63 @@ in pkgs.testers.nixosTest ({
         mode = "0400";
         text = "ee4f7ffeaf38a5f1c68ec53551ac846aaa64181b1e1cecf4cdc9ff5923d53153";
       };
+      environment.etc."nixos/private/WIREGUARD_SERVER_PSK" = {
+        mode = "0400";
+        text = "WelOy0hXD1/1uswqJFKyk9xv/xsYPBSwgrOsCU7ADT4=";
+      };
+      environment.etc."nixos/private/WIREGUARD_SERVER_PUBLIC_KEY" = {
+        mode = "0400";
+        text = wireguard_server_publicKey;
+      };
+      environment.etc."nixos/private/WIREGUARD_CLIENT_PUBLIC_KEY" = {
+        mode = "0400";
+        text = "gQ6iv3C0c4vw9RN4AIiOGVxSrwzhWYTIhLPB8bFxKkM=";
+      };
 
     };
 
-    client = {
-      imports = [ sharedModule ];
-    };
+    dev = args@{ config, pkgs, ... }:
+      let
+        env1 = env // {
+            hostname = "ci-host-dev";
+            production_hostname = "server";
+            wireguard_server_publicKey = wireguard_server_publicKey;
+            wireguard_presharedKeyFile = "/etc/nixos/private/WIREGUARD_CLIENT_PSK_CLIENT";
+            wireguard_client_privateKeyFile = "/etc/nixos/private/WIREGUARD_CLIENT_PRIVATE_KEY";
+            wireguard_clientTunnelAddress = "10.77.0.2";
+            wireguard_serverTunnelAddress = "10.77.0.1";
+          };
+        op-energy-host = import ./../host.nix env1;
+      in
+      {
+        imports = [ sharedModule
+                    op-energy-host
+                  ];
+
+        environment.etc."nixos/private/WIREGUARD_CLIENT_PRIVATE_KEY" = {
+          mode = "0400";
+          text = "oFCNn/mBfP7jrUfvgiGe3urcRwCknYNG8e7vOR1+Nmg=";
+        };
+        environment.etc."nixos/private/WIREGUARD_SERVER_PSK" = {
+          mode = "0400";
+          text = "WelOy0hXD1/1uswqJFKyk9xv/xsYPBSwgrOsCU7ADT4=";
+        };
+
+        services.bitcoind_mainnet = {
+          host = "10.77.0.1";
+        };
+        services.bitcoind_signet = {
+          btc_user_name = "sop-energy";
+          btc_rpc_pskhmac = "49258bbcfbe0a2959abbd3364407906b$a66557ff919c6ed6a12ce66dac82f6827ea2f89949d0c1013f3355aac7919938";
+          rpcallowip = [ "10.77.0.1/32"];
+        };
+      };
+
+    client = args@{ config, pkgs, ... }:
+      {
+        imports = [ sharedModule
+                  ];
+      };
   };
 
   # Disable linting for simpler debugging of the testScript

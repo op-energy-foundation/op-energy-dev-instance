@@ -1,5 +1,6 @@
 env@
 { GIT_COMMIT_HASH ? ""
+, bitcoind-signet-rpc-pskhmac ? builtins.readFile ( "/etc/nixos/private/bitcoind-signet-rpc-pskhmac.txt")
 , ...
 }:
 args@
@@ -57,21 +58,19 @@ in
       })
     )
   ];
-  networking.firewall.extraCommands = ''
-    iptables -L nixos-fw || {
-      iptables -N nixos-fw
-    }
-    iptables -C nixos-fw -i wg0 -d 127.0.0.1 -p tcp --dport 8231 -j ACCEPT || {
-      iptables -I nixos-fw 3 -i wg0 -d 127.0.0.1 -p tcp --dport 8231 -j ACCEPT
-    }
-    '';
-  networking.nat.enable = true;
-  networking.nat.extraCommands = ''
-    iptables -t nat -C nixos-nat-pre -i wg0 -d 10.254.254.1 -p tcp --dport 8231 -j DNAT --to-destination 127.0.0.1:8231 || {
-      iptables -t nat -A nixos-nat-pre -i wg0 -d 10.254.254.1 -p tcp --dport 8231 -j DNAT --to-destination 127.0.0.1:8231 # from prod instance
-    }
-  '';
-  boot.kernel.sysctl = { "net.ipv4.conf.all.route_localnet" = 1; };
+
+  services.bitcoind_mainnet = {
+    enable = true;
+    host = "10.254.254.254";
+  };
+  services.bitcoind_signet = {
+    btc_user_name = "sop-energy";
+    btc_rpc_pskhmac = bitcoind-signet-rpc-pskhmac;
+    rpcallowip = [ "10.254.254.254/32" ];
+  };
+  services.lnbits_instance = {
+    rpcallowip = [ "10.254.254.254/32" ];
+  };
 
   security.acme = {
     acceptTerms = true;

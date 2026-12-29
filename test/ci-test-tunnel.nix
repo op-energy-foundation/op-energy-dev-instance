@@ -17,7 +17,7 @@ let
   #   private : answers "private-<host>" on 127.0.0.1:9102 on every node
   #             (prod and every client) — stands for the loopback-bound
   #             services the tunnel carries (LNbits :8231, bitcoind RPC
-  #             :8332). It is reached across hosts ONLY through a working
+  #             :38332). It is reached across hosts ONLY through a working
   #             wireguard tunnel: a node's tunnel address:privatePort is
   #             kernel-DNATed to its 127.0.0.1:privatePort, the exact
   #             addressing a real consumer URL (BTC_URL / LNBITS_API_URL
@@ -58,45 +58,68 @@ let
       mkResponder "${hostname}-public" "public-${hostname}" "0.0.0.0" publicPort;
   };
 
-  # tunnel expose as kernel NAT, mirroring the role files
-  # (local_settings_op-energy{,-dev}.nix): wireguard-arriving traffic to
-  # this node's tunnel address:privatePort is DNATed to
-  # 127.0.0.1:privatePort in nixos-nat-pre — the loopback destination is
-  # why the module also sets net.ipv4.conf.all.route_localnet, exactly as
-  # on the production and development hosts. Consumers address
-  # tunnel-IP:privatePort directly (the real BTC_URL / LNBITS_API_URL
-  # pattern), so no access-side NAT exists.
+  # test-only scaffolding, NOT a mirror of the role files: the real
+  # hosts bind their daemons to 0.0.0.0 (services.lnbits.address,
+  # rpcbind) and need no NAT or sysctls at all. The test responders bind
+  # loopback, so to reproduce the consumer-visible addressing
+  # (peer's tunnel address:privatePort answers) wireguard traffic is
+  # DNATed to 127.0.0.1:privatePort, which is also why this module — and
+  # only this module — sets net.ipv4.conf.all.route_localnet.
   # Imported exactly once per node: boot.kernel.sysctl has a uniq merge and
   # rejects the same key defined twice.
-  exposeDnat = tunnelAddress: {
+  exposeDnat = tunnelAddress: ports: {
     networking.nat.enable = true;
     boot.kernel.sysctl = { "net.ipv4.conf.all.route_localnet" = 1; };
-    networking.nat.extraCommands = ''
-      iptables -t nat -C nixos-nat-pre -i wg0 -d ${tunnelAddress} -p tcp --dport ${toString privatePort} -j DNAT --to-destination 127.0.0.1:${toString privatePort} || {
-        iptables -t nat -A nixos-nat-pre -i wg0 -d ${tunnelAddress} -p tcp --dport ${toString privatePort} -j DNAT --to-destination 127.0.0.1:${toString privatePort} # from peer instance
+    networking.nat.extraCommands = pkgs.lib.concatStrings (map (p: ''
+      iptables -t nat -C nixos-nat-pre -i wg0 -d ${tunnelAddress} -p tcp --dport ${toString p} -j DNAT --to-destination 127.0.0.1:${toString p} || {
+        iptables -t nat -A nixos-nat-pre -i wg0 -d ${tunnelAddress} -p tcp --dport ${toString p} -j DNAT --to-destination 127.0.0.1:${toString p} # from peer instance
       }
-    '';
+    '') ports);
     # the filter sees the POST-DNAT destination, hence -d 127.0.0.1 —
-    # the same shape the role files accept on
-    networking.firewall.extraCommands = ''
-      iptables -C nixos-fw -i wg0 -d 127.0.0.1 -p tcp --dport ${toString privatePort} -j ACCEPT || {
-        iptables -I nixos-fw 3 -i wg0 -d 127.0.0.1 -p tcp --dport ${toString privatePort} -j ACCEPT
+    # test-only shape: the role files accept SOURCE-scoped instead
+    # (rpcallowip-driven rules, no -i/-d match)
+    networking.firewall.extraCommands = pkgs.lib.concatStrings (map (p: ''
+      iptables -C nixos-fw -i wg0 -d 127.0.0.1 -p tcp --dport ${toString p} -j ACCEPT || {
+        iptables -I nixos-fw 3 -i wg0 -d 127.0.0.1 -p tcp --dport ${toString p} -j ACCEPT
       }
-    '';
+    '') ports);
   };
 
   # ci-host defined as 10.77.0.1, ci-host-dev is 10.77.0.2
-  testTunnelProd = { ... }: {
+  testTunnelProd = { pkgs, ... }: {
+    # the testScript asserts installed rules via `iptables -C`; make the
+    # binary an explicit dependency of the probed nodes instead of
+    # relying on it being incidentarily on PATH
+    environment.systemPackages = [ pkgs.iptables ];
     # the client3 proof asserts the firewall drop in the kernel log; with
     # logRefusedConnections enabled the iptables INPUT chain (the backend
     # at this pin) logs refused packets
     # (test-only hardening; on real hosts the default applies)
     networking.firewall.logRefusedConnections = pkgs.lib.mkForce true;
-    imports = [ (exposeDnat "10.77.0.1") ];
+    imports = [ (exposeDnat "10.77.0.1" [ privatePort ]) ];
   };
 
-  testTunnelDev = { ... }: {
-    imports = [ (exposeDnat "10.77.0.2") ];
+  testTunnelDev = { lib, pkgs, ... }: {
+    # iptables for the testScript's `iptables -C` assertions (explicit)
+    environment.systemPackages = [ pkgs.iptables ];
+    # 8231/38332: the LNbits / signet-RPC URL ports, served here by
+    # responders: the development-role daemons are forced off on this
+    # node and the responders own the exact ports behind the test's
+    # loopback-DNAT scaffolding (real hosts bind 0.0.0.0, no DNAT).
+    # The lnbits rpcallowip below is
+    # the dev role's exposure mirror (CI tunnel addresses), so the
+    # module's real firewall rule gets installed and asserted here.
+    imports = [ (exposeDnat "10.77.0.2" [ privatePort 8231 38332 ]) ];
+    services.bitcoind_signet.enable = lib.mkForce false;
+    services.lnbits_instance = {
+      enable = lib.mkForce false;
+      # mirror of local_settings_op-energy-dev.nix: services.lnbits_instance.rpcallowip
+      rpcallowip = [ "10.77.0.1/32" ];
+    };
+    systemd.services.test-private-8231 =
+      mkResponder "dev-private-8231" "private-ci-host-dev" "127.0.0.1" 8231;
+    systemd.services.test-private-38332 =
+      mkResponder "dev-private-38332" "private-ci-host-dev" "127.0.0.1" 38332;
   };
 
   # client1 is registered on prod with a NON-matching public key: its
@@ -104,7 +127,7 @@ let
   # address like every other node — the probe must fail on the dead
   # handshake, not on a missing relay
   testTunnelClient1 = { ... }: {
-    imports = [ (exposeDnat "10.77.0.3") ];
+    imports = [ (exposeDnat "10.77.0.3" [ privatePort ]) ];
   };
 
   # a client that exposes its private responder to prod on the tunnel
@@ -112,7 +135,7 @@ let
   # directions must work) and client4 (wrong PSK, probes must fail on the
   # dead handshake, not on a missing relay) get the identical shape.
   testTunnelClient2 = tunnelAddress: { ... }: {
-    imports = [ (exposeDnat tunnelAddress) ];
+    imports = [ (exposeDnat tunnelAddress [ privatePort ]) ];
   };
 
   # NixOS module shared between the two instances
@@ -348,6 +371,18 @@ in pkgs.testers.nixosTest ({
         imports = [ (instance env1 true)
                     testTunnelProd
                   ];
+        # consumer URL contract on prod: services point DIRECTLY at dev's
+        # tunnel address (host option below) — no loopback DNAT anywhere.
+        # Module defaults carry the URL ports (8231 / 38332) — do not set
+        # port here; the whole point is that the ports are the contract.
+        services.lnbits_instance = {
+          enable = true;
+          host = "10.77.0.2";
+        };
+        services.bitcoind_mainnet = {
+          btc_rpc_pskhmac = env.bitcoind-mainnet-rpc-pskhmac;
+          rpcallowip = [ "10.77.0.2/32" ];
+        };
         networking.firewall.extraCommands = ''
           iptables -L nixos-fw || {
             iptables -N nixos-fw
@@ -372,7 +407,12 @@ in pkgs.testers.nixosTest ({
         imports = [ (instance env1 false)
                     testTunnelDev
                   ];
+        services.bitcoind_signet = {
+          btc_user_name = "sop-energy";
+          btc_rpc_pskhmac = env.bitcoind-signet-rpc-pskhmac;
+        };
         networking.firewall.logRefusedConnections = pkgs.lib.mkForce true;
+        services.bitcoind_mainnet.host = "10.77.0.1";
       };
 
     # second client: WG client half only, own private key (from ciSecrets)
@@ -380,8 +420,9 @@ in pkgs.testers.nixosTest ({
     client1 = { ... }:
       let
         env1 = env // {
-            role = "development";
+            role = "ci-host-dev";
             hostname = "client1";
+            production_hostname = "ci-host";
             wireguard_server = "ci-host";
             wireguard_server_publicKey = wireguard_server_publicKey;
             wireguard_client_privateKeyFile = "/etc/nixos/private/WIREGUARD_CLIENT1_PRIVATE_KEY";
@@ -392,10 +433,14 @@ in pkgs.testers.nixosTest ({
       {
         imports = [
           (instance env1 false)
-          (import ../local_settings_wireguard_client.nix env1)
           testTunnelClient1
         ];
 
+        services.bitcoind_mainnet.host = "10.77.0.1";
+        services.bitcoind_signet = {
+          btc_user_name = "sop-energy";
+          btc_rpc_pskhmac = env.bitcoind-signet-rpc-pskhmac;
+        };
         users.mutableUsers = false;
         users.users.root.password = "";
       };
@@ -405,8 +450,9 @@ in pkgs.testers.nixosTest ({
     client2 = { ... }:
       let
         env1 = env // {
-            role = "development";
+            role = "ci-host-dev";
             hostname = "client2";
+            production_hostname = "ci-host";
             wireguard_server = "ci-host";
             wireguard_server_publicKey = wireguard_server_publicKey;
             wireguard_client_privateKeyFile = "/etc/nixos/private/WIREGUARD_CLIENT2_PRIVATE_KEY";
@@ -417,9 +463,13 @@ in pkgs.testers.nixosTest ({
       {
         imports = [
           (instance env1 false)
-          (import ../local_settings_wireguard_client.nix env1)
           (testTunnelClient2 "10.77.0.4")
         ];
+        services.bitcoind_mainnet.host = "10.77.0.1";
+        services.bitcoind_signet = {
+          btc_user_name = "sop-energy";
+          btc_rpc_pskhmac = env.bitcoind-signet-rpc-pskhmac;
+        };
         users.mutableUsers = false;
         users.users.root.password = "";
         networking.firewall.logRefusedConnections = pkgs.lib.mkForce true;
@@ -436,6 +486,9 @@ in pkgs.testers.nixosTest ({
       let
         env1 = env // {
           hostname = "client3";
+          # the no-tunnel node: the ci-host-dev role would import the
+          # wireguard client (and require production_hostname + tunnel
+          # addresses), which is exactly what client3 must not have
           role = "development";
         };
       in
@@ -443,6 +496,11 @@ in pkgs.testers.nixosTest ({
         imports = [
           (instance env1 false)
           ];
+        services.bitcoind_mainnet.host = "10.77.0.1";
+        services.bitcoind_signet = {
+          btc_user_name = "sop-energy";
+          btc_rpc_pskhmac = env.bitcoind-signet-rpc-pskhmac;
+        };
         users.mutableUsers = false;
         users.users.root.password = "";
         systemd.services.client3-tunnel-ip-route = {
@@ -470,7 +528,8 @@ in pkgs.testers.nixosTest ({
       let
         env1 = env // {
             hostname = "client4";
-            role = "development";
+            production_hostname = "ci-host";
+            role = "ci-host-dev";
             wireguard_server = "ci-host";
             wireguard_server_publicKey = wireguard_server_publicKey;
             wireguard_presharedKeyFile = "/etc/nixos/private/WIREGUARD_CLIENT4_PSK_CLIENT";
@@ -482,9 +541,13 @@ in pkgs.testers.nixosTest ({
       {
         imports = [
           (instance env1 false)
-          (import ../local_settings_wireguard_client.nix env1)
           (testTunnelClient2 "10.77.0.5")
         ];
+        services.bitcoind_mainnet.host = "10.77.0.1";
+        services.bitcoind_signet = {
+          btc_user_name = "sop-energy";
+          btc_rpc_pskhmac = env.bitcoind-signet-rpc-pskhmac;
+        };
         users.mutableUsers = false;
         users.users.root.password = "";
         networking.firewall.logRefusedConnections = pkgs.lib.mkForce true;
@@ -551,6 +614,26 @@ in pkgs.testers.nixosTest ({
     # addressing a real BTC_URL / LNBITS_API_URL consumer uses) ----
     expect(dev, "http://10.77.0.1:%s/" % PRIVATE_PORT, "private-ci-host")
     expect(prod, "http://10.77.0.2:%s/" % PRIVATE_PORT, "private-ci-host-dev")
+    # ---- consumer URL contract: prod has NO local lnbits/signet daemon
+    # and no loopback DNAT (the forwarder modules are gone) — services
+    # consume the direct tunnel URLs above; these loopback ports must
+    # stay closed on prod, proving nothing resurrected the old scheme ----
+    # responders must answer LOCALLY on dev
+    dev.succeed("${pkgs.curl}/bin/curl -sf -m 5 http://127.0.0.1:8231/ | grep -q -x private-ci-host-dev")
+    dev.succeed("${pkgs.curl}/bin/curl -sf -m 5 http://127.0.0.1:38332/ | grep -q -x private-ci-host-dev")
+    # dev's tunnel-expose must answer at the real ports from prod
+    expect(prod, "http://10.77.0.2:8231/", "private-ci-host-dev")
+    # lnbits_instance.rpcallowip must have installed the source-scoped
+    # ACCEPT for prod's CI tunnel address on dev — the same rule the dev
+    # role installs for 10.254.254.254/32 (checked via -C, duplicate-proof)
+    dev.succeed("iptables -C nixos-fw -s 10.77.0.1/32 -p tcp --dport 8231 -j ACCEPT")
+    expect(prod, "http://10.77.0.2:38332/", "private-ci-host-dev")
+    # mainnet rpcallowip on prod must have installed the same rule shape
+    # for port 8332 (the unit this asserts is what serves dev in prod)
+    prod.succeed("iptables -C nixos-fw -s 10.77.0.2/32 -p tcp --dport 8332 -j ACCEPT")
+    # ---- the direct URL contract; prod's own loopback is CLOSED ----
+    refuse(prod, "http://127.0.0.1:8231/")
+    refuse(prod, "http://127.0.0.1:38332/")
     expect(client2, "http://10.77.0.1:%s/" % PRIVATE_PORT, "private-ci-host")
     # ... and prod reaches the client's private responder over the same
     # mechanism, in the reverse direction
